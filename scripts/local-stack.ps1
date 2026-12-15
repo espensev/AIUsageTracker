@@ -524,8 +524,29 @@ function New-StackTaskAction {
     return New-ScheduledTaskAction -Execute $execute -Argument $Arguments -WorkingDirectory $ReleaseDirectory
 }
 
+function Get-StackCurrentOperatorSid {
+    return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+}
+
+function Resolve-StackAccountSid {
+    param([AllowNull()][AllowEmptyString()][string]$Account)
+
+    if ([string]::IsNullOrWhiteSpace($Account)) { return $null }
+    $trimmed = $Account.Trim()
+    if ($trimmed -match '^S-1-\d+(-\d+)+$') {
+        try { return ([Security.Principal.SecurityIdentifier]::new($trimmed)).Value.ToUpperInvariant() }
+        catch { return $null }
+    }
+    try {
+        return ([Security.Principal.NTAccount]::new($trimmed)).Translate([Security.Principal.SecurityIdentifier]).Value.ToUpperInvariant()
+    }
+    catch {
+        return $null
+    }
+}
+
 function Set-StackTaskRelease {
-    <# Replaces only the Actions of an existing task; principal, triggers and settings stay as they are. #>
+    <# Replaces the Actions of an existing task while preserving SID bindings on any logon triggers. #>
     param(
         [Parameter(Mandatory)] $Task,
         [Parameter(Mandatory)] [string]$ReleaseDirectory,
@@ -535,11 +556,41 @@ function Set-StackTaskRelease {
 
     Assert-StackTaskNamespace -Folder $Task.TaskPath -ExistingTask
     $newAction = New-StackTaskAction -ReleaseDirectory $ReleaseDirectory -ExecutableName $ExecutableName -Arguments $Arguments
-    Set-ScheduledTask -TaskPath $Task.TaskPath -TaskName $Task.TaskName -Action $newAction | Out-Null
+    $updateParams = @{
+        TaskPath = $Task.TaskPath
+        TaskName = $Task.TaskName
+        Action   = $newAction
+    }
+
+    $triggersProp = $Task.PSObject.Properties['Triggers']
+    if ($null -ne $triggersProp -and $null -ne $triggersProp.Value) {
+        $triggers = @($triggersProp.Value | Where-Object { $null -ne $_ })
+        $rebound = $false
+        foreach ($trigger in $triggers) {
+            $cimClassProp = $trigger.PSObject.Properties['CimClass']
+            $className = if ($null -ne $cimClassProp -and $null -ne $cimClassProp.Value -and $cimClassProp.Value.PSObject.Properties['CimClassName']) {
+                [string]$cimClassProp.Value.CimClassName
+            }
+            else { '' }
+            if ($className -cne 'MSFT_TaskLogonTrigger') { continue }
+            $userIdProp = $trigger.PSObject.Properties['UserId']
+            if ($null -eq $userIdProp -or [string]::IsNullOrWhiteSpace([string]$userIdProp.Value)) { continue }
+            $resolvedSid = Resolve-StackAccountSid -Account ([string]$userIdProp.Value)
+            if (-not [string]::IsNullOrWhiteSpace($resolvedSid)) {
+                $trigger.UserId = $resolvedSid
+                $rebound = $true
+            }
+        }
+        if ($rebound) {
+            $updateParams.Trigger = $triggers
+        }
+    }
+
+    Set-ScheduledTask @updateParams | Out-Null
 }
 
 function Register-StackTasks {
-    <# First-time registration: Monitor at boot (S4U), Web at logon (hidden), both restart on failure. #>
+    <# First-time registration: Monitor at boot (S4U), Web at logon (hidden), both bound by operator SID and restarting on failure. #>
     param(
         [Parameter(Mandatory)] [string]$Folder,
         [Parameter(Mandatory)] [string]$ReleaseDirectory,
@@ -547,7 +598,7 @@ function Register-StackTasks {
     )
 
     Assert-StackTaskNamespace -Folder $Folder
-    $userId = "$env:USERDOMAIN\$env:USERNAME"
+    $userSid = Get-StackCurrentOperatorSid
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
         -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
@@ -556,7 +607,7 @@ function Register-StackTasks {
         -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable -Hidden
 
     $monitorAction = New-StackTaskAction -ReleaseDirectory $ReleaseDirectory -ExecutableName $script:MonitorExecutable
-    $monitorPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType S4U -RunLevel Limited
+    $monitorPrincipal = New-ScheduledTaskPrincipal -UserId $userSid -LogonType S4U -RunLevel Limited
     $createdMonitor = $false
     try {
         Register-ScheduledTask -TaskPath $Folder -TaskName 'Monitor' -Action $monitorAction -Trigger (New-ScheduledTaskTrigger -AtStartup) `
@@ -564,8 +615,8 @@ function Register-StackTasks {
         $createdMonitor = $true
 
         $webAction = New-StackTaskAction -ReleaseDirectory $ReleaseDirectory -ExecutableName $script:WebExecutable -Arguments $WebArguments
-        $webPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
-        Register-ScheduledTask -TaskPath $Folder -TaskName 'Web' -Action $webAction -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $userId) `
+        $webPrincipal = New-ScheduledTaskPrincipal -UserId $userSid -LogonType Interactive -RunLevel Limited
+        Register-ScheduledTask -TaskPath $Folder -TaskName 'Web' -Action $webAction -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $userSid) `
             -Principal $webPrincipal -Settings $webSettings -Description "AIUsageTracker Web dashboard ($WebUrl). Managed by scripts/local-stack.ps1." | Out-Null
     }
     catch {
