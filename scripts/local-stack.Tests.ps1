@@ -261,9 +261,57 @@ Describe 'Scheduled-task registration namespace' {
         Should -Invoke Register-ScheduledTask -Times 0 -Exactly
     }
 
-    It 'registers both tasks beneath the application owner folder' {
+    It 'registers both tasks beneath the application owner folder using the operator SID' {
+        $expectedSid = Get-StackCurrentOperatorSid
         Register-StackTasks -Folder '\SevGrp\AIUsageTracker\' -ReleaseDirectory $TestDrive -WebArguments '--urls http://localhost:5100'
         Should -Invoke Register-ScheduledTask -Times 2 -Exactly -ParameterFilter { $TaskPath -eq '\SevGrp\AIUsageTracker\' }
+        Should -Invoke New-ScheduledTaskPrincipal -Times 2 -Exactly -ParameterFilter { $UserId -ceq $expectedSid }
+        Should -Invoke New-ScheduledTaskTrigger -Times 1 -Exactly -ParameterFilter { $AtLogOn -and $User -ceq $expectedSid }
+    }
+}
+
+Describe 'Set-StackTaskRelease SID logon-trigger preservation' {
+    BeforeEach {
+        Mock New-StackTaskAction { [pscustomobject]@{ Execute = 'C:\r\next\AIUsageTracker.Web.exe'; Arguments = '--urls http://localhost:5100'; WorkingDirectory = 'C:\r\next' } }
+        Mock Set-ScheduledTask {} -RemoveParameterType TaskPath, TaskName, Action, Trigger -RemoveParameterValidation TaskPath, TaskName, Action, Trigger
+    }
+
+    It 'passes rebound SID logon triggers alongside the new action' {
+        $currentSid = Get-StackCurrentOperatorSid
+        $currentName = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $logonTrigger = [pscustomobject]@{
+            CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' }
+            UserId   = $currentName
+        }
+        $task = [pscustomobject]@{
+            TaskPath = '\Sevnet\AIUsageTracker\'
+            TaskName = 'Web'
+            Triggers = @($logonTrigger)
+        }
+
+        Set-StackTaskRelease -Task $task -ReleaseDirectory 'C:\r\next' -ExecutableName 'AIUsageTracker.Web.exe' -Arguments '--urls http://localhost:5100'
+
+        $logonTrigger.UserId | Should -BeExactly $currentSid.ToUpperInvariant()
+        Should -Invoke Set-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+            $TaskName -eq 'Web' -and $null -ne $Trigger -and @($Trigger).Count -eq 1 -and $Trigger[0].UserId -ceq $currentSid.ToUpperInvariant()
+        }
+    }
+
+    It 'omits -Trigger when the task has no logon trigger' {
+        $bootTrigger = [pscustomobject]@{
+            CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskBootTrigger' }
+        }
+        $task = [pscustomobject]@{
+            TaskPath = '\Sevnet\AIUsageTracker\'
+            TaskName = 'Monitor'
+            Triggers = @($bootTrigger)
+        }
+
+        Set-StackTaskRelease -Task $task -ReleaseDirectory 'C:\r\next' -ExecutableName 'AIUsageTracker.Monitor.exe'
+
+        Should -Invoke Set-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+            $TaskName -eq 'Monitor' -and $null -eq $Trigger
+        }
     }
 }
 
