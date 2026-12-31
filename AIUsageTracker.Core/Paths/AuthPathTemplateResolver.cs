@@ -90,7 +90,25 @@ public static class AuthPathTemplateResolver
         }
 
         var value = environmentLookup(name)?.Trim().TrimEnd('\\', '/');
-        return string.IsNullOrEmpty(value) ? null : value;
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        // DevHome reserves the accounts directory itself for Desktop. CLI homes
+        // below it and the profile fallback remain eligible for quota discovery.
+        if (string.Equals(name, "CODEX_HOME", StringComparison.OrdinalIgnoreCase)
+            && environmentLookup("MACHINE_CODE_ROOT") is { } codeRoot
+            && Path.IsPathFullyQualified(codeRoot))
+        {
+            var desktopHome = Path.GetFullPath(Path.Combine(codeRoot, "DevHome", "state", "codex-accounts"));
+            if (string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(value)), desktopHome, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+        }
+
+        return value;
     }
 
     private static bool IsTokenName(string name)
