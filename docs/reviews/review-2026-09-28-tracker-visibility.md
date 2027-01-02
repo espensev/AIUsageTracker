@@ -14,28 +14,17 @@ The main icon now opens with a single left click. Tray opening and ordinary dupl
 
 ## Applied locally
 
-- Verified controller: `snd-desk`, instance `ca96d510-7d87-4cec-8e1a-bd8fc3866903`.
-- Promoted the tracker tray entry. Main tracker and existing Claude usage icons are visible.
-- Added **AI Usage Tracker** shortcuts to Desktop and Start menu.
-- Added **AI Usage Tracker Web** on Desktop; the existing Start menu Web shortcut remains available at `http://localhost:5100/`.
-- Published only the desktop UI from commit `290399dad37386bce931758966b9975e932a1583` into `%LOCALAPPDATA%\Programs\AIUsageTracker\Desktop\releases\290399da-20260928`.
-- Shortcuts and the existing logon task use the stable `Desktop\current` junction.
-- Preserved the task's `runw` wrapper. XML comparison confirmed unchanged triggers, principal, settings, and registration information.
-- Monitor PID 12268 and Web PID 18044 retained their original executable paths. Provider settings and backend tasks were not edited.
+Installed on `snd-desk` (verified controller instance `ca96d510-7d87-4cec-8e1a-bd8fc3866903`): promoted tracker tray entry, **AI Usage Tracker** Desktop and Start-menu shortcuts, **AI Usage Tracker Web** Desktop shortcut (the existing Start-menu Web shortcut remains at `http://localhost:5100/`), and the desktop UI published from `290399dad37386bce931758966b9975e932a1583` into `%LOCALAPPDATA%\Programs\AIUsageTracker\Desktop\releases\290399da-20260928` behind the stable `Desktop\current` junction. The logon task kept its `runw` wrapper; XML comparison confirmed unchanged triggers, principal, settings and registration; backend executable paths and provider settings were untouched.
 
 ## Verification
 
-- Release Slim build and UI-only publish: pass, zero errors; eight existing analyzer-configuration warnings.
-- Startup/window/IPC/guardrail tests: **68 passed, zero failed or skipped**.
-- Independent frozen activation/window tests: **12 passed**.
-- `git diff --check 2cb61bce`: pass.
-- Installed activation checks: actual app **X** hides; one tray invocation opens; Desktop and Start menu shortcuts restore hidden and minimized windows on the same process; ordinary duplicates exit; `--startup` duplicates leave the window hidden.
-- Installed restart: pass. Final UI PID 66968 is visible and restored; its promoted main tray icon survives restart. After restart, actual X hide followed by one tray invocation restored the same new process.
-- Web dashboard and Monitor health endpoints: HTTP 200. A transient Kimi/Z.ai refresh-degradation flag observed during QA subsequently cleared without intervention.
+All checks passed: release Slim build and UI-only publish (zero errors; eight existing analyzer-configuration warnings), startup/window/IPC/guardrail tests (68 passed, zero failed or skipped), independent frozen activation/window tests (12 passed), `git diff --check 2cb61bce`, installed activation and restart checks (actual app **X** hides; one tray invocation opens; Desktop and Start-menu shortcuts restore hidden and minimized windows on the same process; ordinary duplicates exit; `--startup` duplicates stay hidden; the promoted main tray icon survives restart), and Web dashboard/Monitor health endpoints (HTTP 200; a transient Kimi/Z.ai refresh-degradation flag cleared without intervention).
 
 Initial automation checks were corrected to use the app's actual X button and to serialize duplicate-process completion. Raw Win32 hiding bypasses WPF visibility state; WM_CLOSE exits this app. Those operations do not reproduce its custom X button's hide behavior.
 
-The graceful shutdown exceeded the independent harness's 15-second deadline. The raw timeout receipt was preserved; a separate completion check verified the old process exited, the UI restarted, and tray visibility persisted. The final backend check reported both health fields healthy with no failing providers.
+The graceful shutdown exceeded the independent harness's 15-second deadline; a separate completion check verified the old process exited, the UI restarted, tray visibility persisted, and both backend health fields were healthy.
+
+Full text through 2026-09-28: git show c2c326740079ca4c6c4c96887163e5d558b5a38b:docs/reviews/review-2026-09-28-tracker-visibility.md
 
 ## Coverage and remaining limits
 

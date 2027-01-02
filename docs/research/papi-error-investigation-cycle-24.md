@@ -4,13 +4,13 @@
 **Investigator:** opencode (MiniMax-M3) on behalf of owner
 **Project:** AIUsageTracker (aiusagetracker)
 **Cycle:** 24
-**Status:** Investigation complete — two distinct PAPI defects identified, no code-side fix possible
+**Status:** Investigation complete — three distinct PAPI defects identified, all upstream, no code-side fix possible in this repository
 
 ---
 
 ## Executive Summary
 
-While planning cycle 24 for AIUsageTracker, two PAPI defects surfaced that block the standard plan → handoff → build loop:
+While planning cycle 24 for AIUsageTracker, three PAPI defects surfaced that block the standard plan → handoff → build loop:
 
 1. **`papi_plan` apply with handoffs included** rejects tasks because complexity enum values (`M`/`S`) are rejected by a DB constraint that requires `Medium`/`Small`.
 2. **`papi_handoff_generate` apply** rejects every payload with a generic `Failed to parse handoff for task-XXX` error — even minimal valid JSON, even with a non-existent task ID, even when the JSON is wrapped in a markdown ```json``` code block.
@@ -20,137 +20,15 @@ Cycle 24's 5 tasks were successfully created (task-108 through task-112) by `pap
 
 ---
 
-## Reproduction Sequence (chronological)
+## Reproduction outcome
 
-### Step 1 — Orient: cycle 23 complete, board empty for cycle 24
+`papi_orient` reported cycle 23 complete (health GREEN 84/100) with a board effectively empty for cycle 24 planning. Planning produced five tasks (task-108 through task-112, theme "Distribution + Quality Refresh"). Applying the plan failed twice: first on the `M`/`S` complexity short-forms (the DB constraint `cycle_tasks_complexity_check` accepts only `XS`, `Small`, `Medium`, `Large`, `XL`), then — with long-form values substituted — with the opaque `Structured output could not be parsed`. It succeeded only as `papi_plan apply` with `skip_handoffs: true` and a minimal `newTasks` array; the 5 tasks persisted.
 
-`papi_orient` returned:
+`papi_handoff_generate` apply failed on every non-empty payload (minimal strings, section keywords, structured `scope`/`scopeBoundary` fields; existing, fake and non-existent task IDs; also on the `papi` project itself) with `Failed to parse handoff for <taskId>`. One keyword-wrapped payload reached validation and returned `Rejected handoff for task-108: missing or empty scope, scopeBoundary`, proving the parser reads structured JSON fields rather than `buildHandoff` keywords, but submitting those fields still failed at parse level. A `skipped (already had handoffs)` message did not reflect persisted state: `papi_build_describe task-108` still reported no BUILD HANDOFF.
 
-```
-Cycle 23 is complete. Next: Full — ready for next cycle
-Health: GREEN (84/100)
-Board: 8 active tasks — 8 Backlog
-Recommended next action: Full — ready for next cycle
-```
+All seven `llm_response_file` absolute Windows path formats tried (drive-letter, forward slashes, 8.3 short form, JSON-escaped backslashes, `\\?\` long-path prefix) were rejected with `must be an absolute path`, or by the harness before reaching the server.
 
-The 8 backlog tasks listed were carry-overs from cycle 23 (not cycle 24 candidates). The board was effectively empty for cycle 24 planning.
-
-### Step 2 — Plan dispatch
-
-`papi_plan` was called in `mode: prepare`. PAPI returned a Sub-Agent Dispatch directive (62KB planning context too heavy for inline execution). Dispatched to a `general` sub-agent (the `general-purpose` subagent type does not exist in this harness).
-
-The sub-agent produced a full cycle 24 plan with 5 new tasks. Theme: **Distribution + Quality Refresh**. Tasks:
-
-- new-1 → `task-108` (winget submission, P1/Medium)
-- new-2 → `task-109` (fixture refresh, P2/Small)
-- new-3 → `task-110` (Anthropic admin API verification, P2/XS)
-- new-4 → `task-111` (CLI fate decision, P2/XS)
-- new-5 → `task-112` (stale branch cleanup, P2/XS)
-
-### Step 3 — Apply attempt #1: complexity enum defect
-
-```
-Error: Proxy error (500) on planWriteBack:
-  new row for relation "cycle_tasks" violates
-  check constraint "cycle_tasks_complexity_check"
-```
-
-**Root cause:** The sub-agent used `"M"` and `"S"` for task complexity (the PAPI short-form used in cycle history). The DB constraint accepts only the enum values `["XS", "Small", "Medium", "Large", "XL"]` (matching the `papi_board_edit complexity` schema enum).
-
-**Workaround attempted:** Re-applied the plan with `"Medium"` and `"Small"` substituted for `M`/`S`. See Step 4.
-
-### Step 4 — Apply attempt #2: structured-output parse failure
-
-```
-Error: Persistence failed: Structured output could not be parsed.
-Cycle log, board corrections, handoffs, and Active Decisions were NOT saved.
-Try running `plan` again.
-```
-
-**Diagnosis attempted:** Tried a stripped-down JSON (no markdown, no handoffs, short values) — same error. The error message has zero diagnostic detail (no field name, no offset, no error class), so the offending character/structure is unknown.
-
-**Workaround applied:** Re-ran `papi_plan apply` with `skip_handoffs: true` and a minimal `newTasks` array (no `cycleHandoffs`, no structured fields beyond what was required). **This succeeded:**
-
-```
-Full Mode — Cycle 24
-0 handoff(s) saved:
-5 new task(s) created
-Auto-commit: skipped (git not found).
-```
-
-### Step 5 — Generate handoffs: persistent parse failure
-
-Called `papi_handoff_generate mode: apply` to attach BUILD HANDOFFs to the 5 created tasks. Every attempt fails with one of two patterns:
-
-**Pattern A — empty input fails fast with a clear error:**
-
-```json
-{"cycleHandoffs":[]}
-```
-→
-```
-Error: No cycleHandoffs found in structured output.
-Ensure your output includes handoffs in the cycleHandoffs array.
-```
-
-This error is well-formed and tells us the array-key location is right.
-
-**Pattern B — non-empty input fails opaquely:**
-
-Even minimal valid payloads trigger the opaque error. Test matrix:
-
-| Payload                                                                   | Result                                                                |
-| ------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `{"taskId":"task-108","buildHandoff":"hello"}`                            | `Failed to parse handoff for task-108`                                |
-| `{"taskId":"task-108","buildHandoff":""}`                                 | `Failed to parse handoff for task-108`                                |
-| `{"taskId":"task-108","buildHandoff":"SCOPE (DO THIS): a SCOPE BOUNDARY..."}` | `Failed to parse handoff for task-108`                            |
-| `{"taskId":"task-108","buildHandoff":"<long markdown handoff>"}`           | `Failed to parse handoff for task-108`                                |
-| `{"taskId":"task-108","buildHandoff":"x","scope":"x","scopeBoundary":"x"}` | `Failed to parse handoff for task-108`                              |
-| `{"taskId":"task-108","buildHandoff":null}`                                | `Failed to parse handoff for task-108`                                |
-| `{"taskId":"task-108"}` (no fields at all)                                | `Failed to parse handoff for task-108`                                |
-| `{"taskId":"DOES-NOT-EXIST","buildHandoff":"hi"}`                         | `Failed to parse handoff for DOES-NOT-EXIST`                          |
-
-All non-empty variants produce the same generic error. **No field-level diagnostics, no parse error location, no schema-name hint.**
-
-### Step 6 — One transient successful parse
-
-A test that happened to wrap the buildHandoff string in section keywords (`BUILD HANDOFF task-108 SCOPE (DO THIS): a ...`) plus other keywords **did** reach the validation stage:
-
-```
-1 task(s) skipped (already had handoffs)
-Warnings: Rejected handoff for task-108: missing or empty scope, scopeBoundary.
-```
-
-This is the **only** call that returned a specific validation message. It tells us the parser is looking for **structured JSON fields** named `scope` and `scopeBoundary`, NOT keywords embedded in the `buildHandoff` string. But submitting those structured fields along with `buildHandoff` still triggers Pattern B (the opaque parse failure).
-
-The `skipped (already had handoffs)` message is misleading — `papi_build_describe task-108` still returns:
-
-```
-Error: Task "task-108" (Submit AIUsageTracker Windows package to winget)
-has no BUILD HANDOFF. Run `plan` to generate one.
-```
-
-So the "skipped" state does not reflect persisted state. Possible partial-write issue.
-
-### Step 7 — Cross-project sanity check
-
-Re-ran the failing apply against a different project (`papi`) with a fake task ID. Same Pattern B error. **Confirms the defect is upstream, not project-specific.**
-
-### Step 8 — `llm_response_file` path validation broken on Windows
-
-Tried to bypass the JSON parameter size limit by writing the response to a file. Tested path formats:
-
-| Path tried                                             | Result                                                                                |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| `C:\Users\Alexander\.local\share\opencode\tool-output\plan_cycle_24.md` | `must be an absolute path` (it IS absolute)                                          |
-| `C:/Users/Alexander/.local/share/opencode/tool-output/plan_cycle_24.md` (forward slashes) | `must be an absolute path`                                |
-| `C:\Users\ALEXAN~1\AppData\Local\Temp\handoff_test.json` (8.3 short form) | `must be an absolute path`                                                          |
-| `C:\Develop\Claude\opencode-tracker\handoff_test.json` | `must be an absolute path`                                                            |
-| `C:/Develop/Claude/opencode-tracker/handoff.json`      | `must be an absolute path`                                                            |
-| `C:\\Develop\\Claude\\opencode-tracker\\handoff_test.json` (JSON-escaped backslashes) | `must be an absolute path`                            |
-| `\\?\C:\Develop\Claude\opencode-tracker\handoff.json` (Windows long path prefix) | Tool-call permission rejected by harness                   |
-
-**All `llm_response_file` paths are rejected.** The validator likely treats Windows paths as non-absolute (perhaps expects Unix-style `/c/...` or fails to handle drive letters). Workaround: none found in this session.
+Full text through 2026-07-28: git show c2c326740079ca4c6c4c96887163e5d558b5a38b:docs/research/papi-error-investigation-cycle-24.md
 
 ---
 
