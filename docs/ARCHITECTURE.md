@@ -1,6 +1,6 @@
 # Project Architecture & Philosophy
 
-This document outlines the architectural design and project structure of the AI Consumption Tracker.
+This document outlines the architectural design and project structure of the AI Usage Tracker.
 
 ## Core Philosophy: Clean Architecture
 
